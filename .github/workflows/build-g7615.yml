@@ -10,9 +10,13 @@
 #   CONFIG_TARGET_zte_zx279133=y
 #   CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
 #
-# 产物：bin/targets/zte/zx279133/ 下的 initramfs.itb
-#   上游当前对 G7615 只产出内存引导镜像（sysupgrade.bin 暂缓生成），
-#   所以这里不假设一定有 sysupgrade.bin，收集 .itb/.bin 全部产物。
+# 产物：bin/targets/zte/zx279133/
+#   <...>-squashfs-sysupgrade.bin   刷机包（tar + fwtool metadata）
+#   <...>-initramfs-kernel.itb      内存引导镜像
+#
+# 注意：上游 #139（2026-12-09）已恢复 G7615 的 sysupgrade.bin 生成，
+#   但 README / docs 里"暂仅产出 initramfs.itb"的说明还没同步。
+#   这里两种产物都收，并分别做结构校验。
 
 name: Build ZTE G7615 Firmware
 
@@ -214,7 +218,7 @@ jobs:
 
           mkdir -p out
           shopt -s nullglob
-          files=("wrt/$OUT_DIR"/*.itb "wrt/$OUT_DIR"/*.bin)
+          files=("wrt/$OUT_DIR"/*.itb "wrt/$OUT_DIR"/*.bin "wrt/$OUT_DIR"/*.sha256sum)
           if [ ${#files[@]} -eq 0 ]; then
             echo "ERROR: $OUT_DIR 下没有 .itb/.bin 产物" >&2
             echo "--- bin/ 下最大的文件 ---" >&2
@@ -237,9 +241,41 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          found=0
+
+          # ── sysupgrade.bin：sysupgrade-tar 产物，必须是可读 tar，
+          #    且带 CONTROL / kernel / root 三件套，root 应为 squashfs ──
+          bins=(out/*sysupgrade*.bin)
+          if [ ${#bins[@]} -eq 0 ]; then
+            echo "WARN: 没有 sysupgrade.bin 产物"
+          fi
+          for f in "${bins[@]}"; do
+            echo "=== $f ==="
+            echo "size: $(stat -c%s "$f") bytes"
+            file "$f"
+            if ! tar -tf "$f" > /tmp/tar.txt 2>/dev/null; then
+              echo "ERROR: $f 不是可读的 tar 包，sysupgrade 刷机会坏" >&2
+              exit 1
+            fi
+            head -5 /tmp/tar.txt
+            for member in CONTROL kernel root; do
+              grep -qE "(^|/)${member}\$" /tmp/tar.txt \
+                || { echo "ERROR: $f 里缺少 ${member}" >&2; exit 1; }
+            done
+            tmpd="$(mktemp -d)"
+            tar -xf "$f" -C "$tmpd" 2>/dev/null || true
+            rootfs="$(find "$tmpd" -maxdepth 2 -type f -name root | head -1)"
+            if [ -n "$rootfs" ]; then
+              echo "rootfs: $(file -b "$rootfs")"
+              file -b "$rootfs" | grep -qi 'squashfs' \
+                || echo "WARN: root 不是 squashfs（G7615 期望 squashfs）"
+            else
+              echo "WARN: 解包后没找到 root 文件"
+            fi
+            rm -rf "$tmpd"
+          done
+
+          # ── initramfs.itb：FIT 结构 + G7615 的 conf@132SG ──
           for f in out/*.itb; do
-            found=1
             echo "=== $f ==="
             sz=$(stat -c%s "$f")
             echo "size: $sz bytes"
@@ -248,16 +284,12 @@ jobs:
               exit 1
             fi
             dumpimage -l "$f" > /tmp/fit.txt 2>&1 || true
-            head -40 /tmp/fit.txt
-            # G7615 的 DEVICE_DTS_CONFIG 是 conf@132SG，64-bit FIT
+            head -25 /tmp/fit.txt
             grep -q 'conf@132SG' /tmp/fit.txt \
               || echo "WARN: FIT 里没看到 conf@132SG，请人工核对产物"
             grep -qiE 'arm64|aarch64' /tmp/fit.txt \
               || echo "WARN: FIT 里没看到 arm64 字样"
           done
-          if [ "$found" -eq 0 ]; then
-            echo "注意：没有 .itb 产物，只有其他格式（见上一步 Collect）"
-          fi
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4

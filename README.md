@@ -34,9 +34,14 @@ CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
 
 **产物**
 
-`bin/targets/zte/zx279133/` 下的 `initramfs.itb`。
+`bin/targets/zte/zx279133/` 下两个文件：
 
-> 上游目前对 G7615 **只产出内存引导镜像**，`sysupgrade.bin` 暂缓生成（分区方案待 webuboot 定型）。也就是说这个固件是 RAM 引导、重启即丢，尚不能落到闪存里长期运行。
+| 文件 | 用途 |
+| --- | --- |
+| `*-squashfs-sysupgrade.bin` | 刷机包（tar + fwtool metadata），可落到闪存 |
+| `*-initramfs-kernel.itb` | 内存引导镜像，RAM 启动、重启即丢，用于先试跑或救砖 |
+
+> 上游 README 与 `docs/README.md` 仍写着 G7615「暂仅产出 `initramfs.itb`」，但代码在 **#139（2026-12-09）** 已经恢复了 `sysupgrade.bin` 生成，只是文档没同步。工作流两种产物都收，并校验 sysupgrade 包里含 `CONTROL` / `kernel` / `root`、rootfs 为 squashfs，以及 FIT 里的 `conf@132SG` 节点。
 
 产物会同时出现在：Actions 运行页的 Artifacts（保留 30 天）、以及构建成功后的 Releases。
 
