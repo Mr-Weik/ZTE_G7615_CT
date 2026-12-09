@@ -24,8 +24,9 @@ on:
   # 每小时轮询一次上游 master。真正的"上游有变动才编译"由下面的 check job
   # 比对 commit SHA 决定；定时检查本身只花几秒，不跑编译。
   # 注意：GitHub 的 schedule 不保证准点（高峰期会排队），通常延迟几分钟到几十分钟。
+  # 错开到 :37，避开整点/:00 与 :15/:30/:45 等常见高峰分钟，防止被延迟/丢弃。
   schedule:
-    - cron: '17 * * * *'
+    - cron: '37 * * * *'
 
   workflow_dispatch:
     inputs:
