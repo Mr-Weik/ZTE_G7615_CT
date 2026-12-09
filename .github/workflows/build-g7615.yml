@@ -1,0 +1,316 @@
+# SPDX-License-Identifier: MIT
+#
+# 云编译：ZTE ZXHN G7615（ZX279132 / 四核 A53 / 10G PON / MT7916 Wi-Fi 6）
+#
+# 上游：https://github.com/fxfall/ZWRT
+#       基于 ImmortalWrt v25.12.1 + Linux 7.3.8，带 NPU 硬件转发
+#
+# 本仓库不存源码。每次构建从上游拉 master，只编 G7615 一个机型：
+#   CONFIG_TARGET_zte=y
+#   CONFIG_TARGET_zte_zx279133=y
+#   CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
+#
+# 产物：bin/targets/zte/zx279133/ 下的 initramfs.itb
+#   上游当前对 G7615 只产出内存引导镜像（sysupgrade.bin 暂缓生成），
+#   所以这里不假设一定有 sysupgrade.bin，收集 .itb/.bin 全部产物。
+
+name: Build ZTE G7615 Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: '上游 fxfall/ZWRT 分支 / tag / commit（留空 = master）'
+        required: false
+        default: ''
+      with_wifi:
+        description: '启用 MT7916 Wi-Fi（mt76 开源驱动 + 固件）'
+        required: false
+        default: false
+        type: boolean
+      upload_release:
+        description: '把固件发布到 GitHub Releases'
+        required: false
+        default: true
+        type: boolean
+
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - '.github/workflows/build-g7615.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_URL: https://github.com/fxfall/ZWRT.git
+  OUT_DIR: bin/targets/zte/zx279133
+
+jobs:
+  build:
+    name: Build ZTE G7615 (zte / zx279133)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout (this repo)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Show runner
+        run: |
+          set -euo pipefail
+          uname -a
+          echo "CPU: $(nproc) cores"
+          free -h
+          df -h /
+
+      # OpenWrt 全量编译要 20 GiB 以上，runner 默认盘不够。
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/.ghcup /opt/az /usr/share/swift \
+            /usr/local/share/powershell /usr/share/miniconda 2>/dev/null || true
+          sudo docker image prune --all --force 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if sudo apt-get update -o Acquire::Retries=5 && \
+               sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 \
+                 ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+                 bzip2 ccache clang cmake cpio curl device-tree-compiler dwarves ecj fastjar flex \
+                 gawk gettext g++-multilib gcc-multilib git gnutls-dev gperf haveged help2man \
+                 intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev \
+                 libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
+                 libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+                 ninja-build p7zip p7zip-full pahole patch pkgconf python3 python3-pip python3-ply \
+                 python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools \
+                 subversion swig texinfo u-boot-tools uglifyjs upx-ucl unzip vim wget xmlto xxd \
+                 zlib1g-dev zstd; then
+              exit 0
+            fi
+            echo "apt-get attempt ${attempt} failed, retrying..." >&2
+            sleep 5
+          done
+          exit 1
+
+      - name: Clone upstream ZWRT
+        id: tree
+        env:
+          REF_IN: ${{ inputs.upstream_ref }}
+        run: |
+          set -euo pipefail
+          REF="${REF_IN:-master}"
+          echo "requested ref: $REF"
+          git init -q wrt
+          git -C wrt remote add origin "$UPSTREAM_URL"
+          git -C wrt fetch --depth 1 origin "$REF"
+          git -C wrt checkout -f FETCH_HEAD
+          SHA="$(git -C wrt rev-parse HEAD)"
+          echo "upstream commit: $SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          du -sh wrt
+
+      - name: Update and install feeds
+        working-directory: wrt
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure G7615 only
+        working-directory: wrt
+        env:
+          WITH_WIFI: ${{ inputs.with_wifi }}
+        run: |
+          set -euo pipefail
+
+          # 逐行 echo 而不是 heredoc：YAML 块标量会给每行带上缩进，
+          # 写进 .config 会变成 "  CONFIG_X=y"，Kconfig 解析会出问题。
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y"
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y"
+          } > .config
+
+          if [ "${WITH_WIFI:-false}" = "true" ]; then
+            echo "--- 追加 MT7916 Wi-Fi（上游 README 方式 A：开源 mt76）---"
+            {
+              echo "CONFIG_PACKAGE_kmod-mt7915e=y"
+              echo "CONFIG_PACKAGE_kmod-mt7916-firmware=y"
+              echo "CONFIG_PACKAGE_wpad-openssl=y"
+              echo "CONFIG_PACKAGE_zte-mtwifi-support=y"
+            } >> .config
+          fi
+
+          make defconfig
+
+          echo "=== 关键配置校验 ==="
+          missing=0
+          for sym in \
+            "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y" \
+            "CONFIG_PACKAGE_kmod-zte-npu=y" \
+            "CONFIG_PACKAGE_kmod-zte-fnoffload=y" \
+            "CONFIG_PACKAGE_zte-core=y" \
+            "CONFIG_PACKAGE_kmod-zte-npu-pon=y" \
+            "CONFIG_PACKAGE_kmod-zte-direct-ge=y" \
+            "CONFIG_PACKAGE_zte-pon-tools=y" \
+            "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y" ; do
+            if grep -qx "$sym" .config; then
+              echo "  OK   $sym"
+            else
+              echo "  FAIL $sym" >&2
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "ERROR: .config 关键项缺失，机型或依赖没选上，编出来会不对" >&2
+            grep -E '^CONFIG_(TARGET_zte|PACKAGE_(kmod-zte|zte-))' .config | head -40 >&2 || true
+            exit 1
+          fi
+
+          if grep -qx 'CONFIG_TARGET_MULTI_PROFILE=y' .config; then
+            echo "ERROR: 误开了 CONFIG_TARGET_MULTI_PROFILE，会编全部机型" >&2
+            exit 1
+          fi
+
+          echo "=== 选中的机型 ==="
+          grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE' .config
+
+      - name: Download source tarballs
+        working-directory: wrt
+        run: |
+          set -euo pipefail
+          # 个别包下载失败不阻塞：make 阶段会自动补下，真缺了会在编译时报出来。
+          make download -j8 || make download -j1 V=s || \
+            echo "WARN: 有源码包下载失败，编译阶段会再试"
+
+      - name: Compile firmware
+        working-directory: wrt
+        run: |
+          set -euo pipefail
+          time make -j$(( $(nproc) + 1 )) 2>&1 | tee build.log
+
+      - name: Collect firmware
+        id: collect
+        run: |
+          set -euo pipefail
+          echo "=== $OUT_DIR ==="
+          ls -la "wrt/$OUT_DIR" || true
+
+          mkdir -p out
+          shopt -s nullglob
+          files=("wrt/$OUT_DIR"/*.itb "wrt/$OUT_DIR"/*.bin)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "ERROR: $OUT_DIR 下没有 .itb/.bin 产物" >&2
+            echo "--- bin/ 下最大的文件 ---" >&2
+            find wrt/bin -maxdepth 4 -type f -printf '%s\t%p\n' 2>/dev/null | sort -rn | head -30 >&2
+            exit 1
+          fi
+
+          for f in "${files[@]}"; do
+            cp -v "$f" out/
+          done
+
+          rm -f out/SHA256SUMS
+          ( cd out && sha256sum -- * > SHA256SUMS )
+
+          echo "=== 产物 ==="
+          ls -lh out
+          echo "stamp=$(date -u +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify firmware sanity
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          found=0
+          for f in out/*.itb; do
+            found=1
+            echo "=== $f ==="
+            sz=$(stat -c%s "$f")
+            echo "size: $sz bytes"
+            if [ "$sz" -lt 3145728 ]; then
+              echo "ERROR: $f 小于 3 MiB，不像正常成品" >&2
+              exit 1
+            fi
+            dumpimage -l "$f" > /tmp/fit.txt 2>&1 || true
+            head -40 /tmp/fit.txt
+            # G7615 的 DEVICE_DTS_CONFIG 是 conf@132SG，64-bit FIT
+            grep -q 'conf@132SG' /tmp/fit.txt \
+              || echo "WARN: FIT 里没看到 conf@132SG，请人工核对产物"
+            grep -qiE 'arm64|aarch64' /tmp/fit.txt \
+              || echo "WARN: FIT 里没看到 arm64 字样"
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "注意：没有 .itb 产物，只有其他格式（见上一步 Collect）"
+          fi
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: g7615-firmware-${{ steps.collect.outputs.stamp }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.upload_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAMP: ${{ steps.collect.outputs.stamp }}
+          UPSTREAM_SHA: ${{ steps.tree.outputs.sha }}
+        run: |
+          set -euo pipefail
+          gh release create "g7615-${STAMP}" out/* \
+            --repo "${{ github.repository }}" \
+            --title "ZTE G7615 ${STAMP}" \
+            --notes "$(printf '%s\n' \
+              "上游 fxfall/ZWRT \`${UPSTREAM_SHA}\`" \
+              "" \
+              "- 机型：ZTE ZXHN G7615（zte_g7615 / zx279133）" \
+              "- 产物：initramfs.itb 内存引导镜像" \
+              "- 构建：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_id }}
+          path: wrt/build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ZTE G7615 云编译"
+            echo ""
+            echo "- 上游 commit：\`${{ steps.tree.outputs.sha }}\`"
+            echo "- Job 状态：\`${{ job.status }}\`"
+            echo ""
+            echo "| 产物 | 大小 |"
+            echo "| --- | --- |"
+            if [ -d out ]; then
+              for f in out/*; do
+                [ -f "$f" ] || continue
+                printf '| `%s` | %s |\n' "$(basename "$f")" "$(du -h "$f" | cut -f1)"
+              done
+            else
+              echo "| (无) | - |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

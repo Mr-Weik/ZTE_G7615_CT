@@ -1,0 +1,8 @@
+# 全部按 LF 入库：workflow 的 run 块里带 heredoc 和引号，
+# 一旦被 checkout 成 CRLF，shell 会报 "\r: command not found"。
+* text=auto eol=lf
+
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.sh    text eol=lf
+*.config text eol=lf
