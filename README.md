@@ -10,8 +10,14 @@
 
 **触发方式**
 
-- 手动：`Actions` → `Build ZTE G7615 Firmware` → `Run workflow`
-- 推送本工作流文件时自动触发一次
+- **上游有变动自动编译**：每小时轮询一次上游 master 的 commit SHA，与仓库里 `.github/upstream-sha` 记录的“上次成功构建”比对，**只有上游有新提交才真正编译**；无变化时检查步骤几秒结束，不消耗编译时长。
+- 手动：`Actions` → `Build ZTE G7615 Firmware` → `Run workflow`（无条件编译）
+- 推送本工作流文件时自动触发一次（用于验证配置改动）
+- 定时构建成功后会把新 SHA 写回 `.github/upstream-sha` 并由 bot 提交；用的是 `GITHUB_TOKEN`，不会递归触发工作流。
+
+> **为什么不是“上游一推就实时编译”**：上游 `fxfall/ZWRT` 不在我们控制下，没法给它挂 webhook / `repository_dispatch`。所以只能轮询，延迟取决于轮询间隔（每小时）加上 GitHub 对定时任务高峰排队的延迟。
+>
+> 另一个 GitHub 的限制：仓库连续 60 天无任何活动时，schedule 会被自动停用，偶尔手动触发一次即可保活。
 
 **手动触发的三个选项**
 
@@ -19,7 +25,7 @@
 | --- | --- | --- |
 | `upstream_ref` | 空（= master） | 临时锁定上游分支 / tag / commit，用来躲开上游刚推的坏提交 |
 | `with_wifi` | 关闭 | 追加 MT7916 的 `mt76` 开源驱动（`kmod-mt7915e` + 固件 + `wpad-openssl`） |
-| `upload_release` | 开启 | 构建成功后自动建 GitHub Release，方便免登录下载 |
+| `upload_release` | 开启 | 手动触发时按勾选决定是否建 Release；定时构建只要上游确有更新就自动建 |
 
 **编译配置（固定不变）**
 
@@ -47,7 +53,7 @@ CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
 
 **耗时与资源**
 
-完整 ImmortalWrt + Linux 7.3 内核 + NPU 驱动，GitHub 4 核 runner 上通常 2～4 小时，工作流超时上限设 350 分钟。失败时会额外上传 `build.log` 方便定位。
+完整 ImmortalWrt + Linux 7.3 内核 + NPU 驱动，GitHub 4 核 runner 上通常 2～4 小时，工作流超时上限设 350 分钟。每小时的轮询检查只花几秒，上游没变化就不会产生编译时长。失败时会额外上传 `build.log` 方便定位。
 
 ## 本地编译
 
