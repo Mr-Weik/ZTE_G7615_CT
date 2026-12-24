@@ -10,12 +10,12 @@
 
 **触发方式**
 
-- **上游有变动自动编译**：每小时轮询一次上游 master 的 commit SHA，与仓库里 `.github/upstream-sha` 记录的“上次成功构建”比对，**只有上游有新提交才真正编译**；无变化时检查步骤几秒结束，不消耗编译时长。
+- **定时自动构建**：每 8 小时构建一次（`cron: '37 */8 * * *'`，UTC 00:37 / 08:37 / 16:37，对应北京时间 08:37 / 16:37 / 次日 00:37）。每次都会拉取上游 `master` 最新代码完整编译，并自动发布 GitHub Release；上游无变化时也会照常重编一遍。
 - 手动：`Actions` → `Build ZTE G7615 Firmware` → `Run workflow`（无条件编译）
 - 推送本工作流文件时自动触发一次（用于验证配置改动）
-- 定时构建成功后会把新 SHA 写回 `.github/upstream-sha` 并由 bot 提交；用的是 `GITHUB_TOKEN`，不会递归触发工作流。
+- 每次构建成功后会把本次上游 SHA 写回 `.github/upstream-sha` 并由 bot 提交，仅作记录；用的是 `GITHUB_TOKEN`，不会递归触发工作流。
 
-> **为什么不是“上游一推就实时编译”**：上游 `fxfall/ZWRT` 不在我们控制下，没法给它挂 webhook / `repository_dispatch`。所以只能轮询，延迟取决于轮询间隔（每小时）加上 GitHub 对定时任务高峰排队的延迟。
+> **为什么是定时而不实时**：上游 `fxfall/ZWRT` 不在我们控制下，没法给它挂 webhook / `repository_dispatch`，所以只能定时拉取最新 `master` 编译；实际开始时间取决于 GitHub schedule 排队延迟（通常几分钟到几十分钟）。
 >
 > 另一个 GitHub 的限制：仓库连续 60 天无任何活动时，schedule 会被自动停用，偶尔手动触发一次即可保活。
 
@@ -25,7 +25,7 @@
 | --- | --- | --- |
 | `upstream_ref` | 空（= master） | 临时锁定上游分支 / tag / commit，用来躲开上游刚推的坏提交 |
 | `with_wifi` | 关闭 | 追加 MT7916 的 `mt76` 开源驱动（`kmod-mt7915e` + 固件 + `wpad-openssl`） |
-| `upload_release` | 开启 | 手动触发时按勾选决定是否建 Release；定时构建只要上游确有更新就自动建 |
+| `upload_release` | 开启 | 手动触发时按勾选决定是否建 Release；定时构建每次都会自动建 |
 
 **编译配置（固定不变）**
 
@@ -53,7 +53,7 @@ CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
 
 **耗时与资源**
 
-完整 ImmortalWrt + Linux 7.3 内核 + NPU 驱动，GitHub 4 核 runner 上通常 2～4 小时，工作流超时上限设 350 分钟。每小时的轮询检查只花几秒，上游没变化就不会产生编译时长。失败时会额外上传 `build.log` 方便定位。
+完整 ImmortalWrt + Linux 7.3 内核 + NPU 驱动，GitHub 4 核 runner 上通常 2～4 小时，工作流超时上限设 350 分钟。定时构建每 8 小时一次，一天 3 次；失败时会额外上传 `build.log` 方便定位。想改间隔只需要改 workflow 里 `schedule` 的 cron 一行。
 
 ## 本地编译
 

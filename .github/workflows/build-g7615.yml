@@ -21,12 +21,13 @@
 name: Build ZTE G7615 Firmware
 
 on:
-  # 每小时轮询一次上游 master。真正的"上游有变动才编译"由下面的 check job
-  # 比对 commit SHA 决定；定时检查本身只花几秒，不跑编译。
+  # 每 8 小时定时构建一次：UTC 00:37 / 08:37 / 16:37
+  # 对应北京时间 08:37 / 16:37 / 00:37（次日）。
   # 注意：GitHub 的 schedule 不保证准点（高峰期会排队），通常延迟几分钟到几十分钟。
   # 错开到 :37，避开整点/:00 与 :15/:30/:45 等常见高峰分钟，防止被延迟/丢弃。
+  # 想改间隔只动这一行即可，例如每 6 小时：'37 */6 * * *'
   schedule:
-    - cron: '37 * * * *'
+    - cron: '37 */8 * * *'
 
   workflow_dispatch:
     inputs:
@@ -54,7 +55,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # 定时轮询不应该打断一个正在跑 2-4 小时的编译；只有推送新 workflow 时才取消旧 run。
+  # 定时构建不应该打断一个正在跑 2-4 小时的编译；只有推送新 workflow 时才取消旧 run。
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
@@ -62,52 +63,8 @@ env:
   OUT_DIR: bin/targets/zte/zx279133
 
 jobs:
-  # ── 轻量检查：几秒钟结束，不消耗编译时长 ──
-  # 上游仓库不在我们控制下，没法挂 webhook 做实时触发，所以用轮询：
-  # 取上游 master 的 SHA，跟 .github/upstream-sha 里"上次成功构建"的记录比对。
-  check:
-    name: Check upstream ZWRT for new commits
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      changed: ${{ steps.cmp.outputs.changed }}
-      upstream_sha: ${{ steps.cmp.outputs.sha }}
-    steps:
-      - name: Checkout (this repo)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Compare upstream master with last built commit
-        id: cmp
-        run: |
-          set -euo pipefail
-          SHA="$(git ls-remote "$UPSTREAM_URL" refs/heads/master | cut -f1)"
-          if [ -z "$SHA" ]; then
-            echo "ERROR: 解析不到上游 master 的 SHA" >&2
-            exit 1
-          fi
-          echo "upstream master : $SHA"
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-
-          RECORDED=""
-          if [ -f .github/upstream-sha ]; then
-            RECORDED="$(tr -d '[:space:]' < .github/upstream-sha)"
-          fi
-          echo "last built      : ${RECORDED:-<none>}"
-
-          if [ "$SHA" != "$RECORDED" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "→ 上游有新提交，需要编译"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "→ 上游无变化，跳过本次定时构建"
-          fi
-
   build:
-    needs: check
-    # 手动触发 / 推送 workflow 一律编译；定时触发只在 check 判定有变化时编译。
-    if: ${{ github.event_name != 'schedule' || needs.check.outputs.changed == 'true' }}
+    # 定时（每 8 小时）/ 手动 / 推送 workflow 一律完整编译。
     name: Build ZTE G7615 (zte / zx279133)
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -353,9 +310,9 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release
-        # 定时构建（上游确有更新）自动发 Release，方便免登录下载；
+        # 定时构建（每 8 小时）自动发 Release，方便免登录下载；
         # 手动触发按勾选；push 验证构建只传 Artifacts、不建 Release。
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.upload_release == true) || (github.event_name == 'schedule' && needs.check.outputs.changed == 'true') }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.upload_release == true) || github.event_name == 'schedule' }}
         env:
           GH_TOKEN: ${{ github.token }}
           STAMP: ${{ steps.collect.outputs.stamp }}
@@ -369,7 +326,7 @@ jobs:
               "上游 fxfall/ZWRT \`${UPSTREAM_SHA}\`" \
               "" \
               "- 机型：ZTE ZXHN G7615（zte_g7615 / zx279133）" \
-              "- 产物：initramfs.itb 内存引导镜像" \
+              "- 产物：squashfs-sysupgrade.bin 刷机包 + initramfs.itb 内存引导镜像" \
               "- 构建：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
 
       - name: Upload build log on failure
@@ -382,11 +339,11 @@ jobs:
           retention-days: 14
 
       - name: Record upstream sha after successful build
-        # 只在构建成功后回写，失败不记 —— 下次定时轮询会重试这一版。
+        # 只记录"上次成功构建的上游 commit"：失败不记，下次定时构建照常重试最新 master。
         # 手动指定了 upstream_ref 时不记，避免把"编的旧版本"记成"master 最新已编"。
-        if: ${{ success() && needs.check.outputs.changed == 'true' && (github.event_name != 'workflow_dispatch' || inputs.upstream_ref == '') }}
+        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.upstream_ref == '') }}
         env:
-          UPSTREAM_SHA: ${{ needs.check.outputs.upstream_sha }}
+          UPSTREAM_SHA: ${{ steps.tree.outputs.sha }}
         run: |
           set -euo pipefail
           printf '%s\n' "$UPSTREAM_SHA" > .github/upstream-sha
