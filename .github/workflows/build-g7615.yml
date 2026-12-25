@@ -310,9 +310,9 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release
-        # 定时构建（每 8 小时）自动发 Release，方便免登录下载；
-        # 手动触发按勾选；push 验证构建只传 Artifacts、不建 Release。
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.upload_release == true) || github.event_name == 'schedule' }}
+        # 只要完整构建成功就同步发 Release（定时 / 推送 workflow / 手动按勾选），
+        # 保证 Releases 永远跟最新一次固件一致，方便免登录下载。
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.upload_release == true }}
         env:
           GH_TOKEN: ${{ github.token }}
           STAMP: ${{ steps.collect.outputs.stamp }}
