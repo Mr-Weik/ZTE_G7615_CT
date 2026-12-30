@@ -3,9 +3,13 @@
 # 云编译：ZTE ZXHN G7615（ZX279132 / 四核 A53 / 10G PON / MT7916 Wi-Fi 6）
 #
 # 上游：https://github.com/fxfall/ZWRT
-#       基于 ImmortalWrt v25.12.1 + Linux 7.3.8，带 NPU 硬件转发
+#       基于 ImmortalWrt v25.12.1 + Linux 7.3.9，带 NPU 硬件转发
 #
-# 本仓库不存源码。每次构建从上游拉 master，只编 G7615 一个机型：
+# 本仓库不存源码。每次构建从上游拉下面 UPSTREAM_REF 锁定的稳定节点，
+# 只编 G7615 一个机型；手动触发可用 upstream_ref 临时覆盖。
+# 锁定原因：next 的 7.3.10（741 补丁自 a5050e60f9 起的 NPU 大改）在
+# G7615 V1 上启动到 SE 表初始化后挂死、60s watchdog 复位；3c655204b6
+# 是 a505 之前、经实机验证可正常进系统的 7.3.9 + 741 初版组合。
 #   CONFIG_TARGET_zte=y
 #   CONFIG_TARGET_zte_zx279133=y
 #   CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
@@ -32,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: '上游 fxfall/ZWRT 分支 / tag / commit（留空 = master）'
+        description: '上游 fxfall/ZWRT 分支 / tag / commit（留空 = 锁定的 7.3.9 稳定节点 3c655204b6）'
         required: false
         default: ''
       with_wifi:
@@ -60,6 +64,9 @@ concurrency:
 
 env:
   UPSTREAM_URL: https://github.com/fxfall/ZWRT.git
+  # 默认锁定的上游节点：7.3.9，a505 NPU 大改之前。要恢复跟 master / next，
+  # 改这一行即可（或手动触发时填 upstream_ref 临时覆盖）。
+  UPSTREAM_REF: 3c655204b65b22cab00daff063de5fbd6e5c1587
   OUT_DIR: bin/targets/zte/zx279133
 
 jobs:
@@ -127,8 +134,8 @@ jobs:
           REF_IN: ${{ inputs.upstream_ref }}
         run: |
           set -euo pipefail
-          REF="${REF_IN:-master}"
-          echo "requested ref: $REF"
+          REF="${REF_IN:-$UPSTREAM_REF}"
+          echo "requested ref: $REF (default $UPSTREAM_REF)"
           git init -q wrt
           git -C wrt remote add origin "$UPSTREAM_URL"
           git -C wrt fetch --depth 1 origin "$REF"
@@ -339,8 +346,8 @@ jobs:
           retention-days: 14
 
       - name: Record upstream sha after successful build
-        # 只记录"上次成功构建的上游 commit"：失败不记，下次定时构建照常重试最新 master。
-        # 手动指定了 upstream_ref 时不记，避免把"编的旧版本"记成"master 最新已编"。
+        # 只记录"上次成功构建的上游 commit"：失败不记，下次定时构建照常重试锁定的稳定节点。
+        # 手动指定了 upstream_ref 时不记，避免把"临时版本"记成"默认已编版本"。
         if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.upstream_ref == '') }}
         env:
           UPSTREAM_SHA: ${{ steps.tree.outputs.sha }}
