@@ -1,0 +1,26 @@
+--- a/target/linux/zte/patches-7.3/242-pci-zx279133-pcie.patch
++++ b/target/linux/zte/patches-7.3/242-pci-zx279133-pcie.patch
+@@ -37,7 +37,7 @@
+  # pci_root.c driver but don't support standard ECAM config access.
+ --- /dev/null
+ +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
+-@@ -0,0 +1,1693 @@
++@@ -0,0 +1,1698 @@
+ +// SPDX-License-Identifier: GPL-2.0-only
+ +/*
+ + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
+@@ -943,7 +943,13 @@
+ +		iounmap(csr1_cal);
+ +	dev_err(pcie->pci.dev,
+ +		"ZX279132 PCIe PHY PLL failed to lock; aborting before CSR/DBI access\n");
+-+	return ret;
+++	/* G7615 V1 (VID=141) local quirk: PHY+0x1dc PLL_READY may stay 0 even
+++	 * when U-Boot already brought up SerDes and both Gen2 links train.
+++	 * Match pre-75ec9d63e1 behavior: warn only, do not abort PCIe probe.
+++	 */
+++	zx279133_phy_cold_boot = true;
+++	zx279133_phy_initialized = true;
+++	return 0;
+ +}
+ +
+ +static int zx279133_pcie_serdes_init_once(struct zx279133_pcie *pcie)

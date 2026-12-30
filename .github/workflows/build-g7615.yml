@@ -3,13 +3,12 @@
 # 云编译：ZTE ZXHN G7615（ZX279132 / 四核 A53 / 10G PON / MT7916 Wi-Fi 6）
 #
 # 上游：https://github.com/fxfall/ZWRT
-#       基于 ImmortalWrt v25.12.1 + Linux 7.3.9，带 NPU 硬件转发
+#       基于 ImmortalWrt v25.12.1 + Linux 7.3.10，带 NPU 硬件转发
 #
-# 本仓库不存源码。每次构建从上游拉下面 UPSTREAM_REF 锁定的稳定节点，
-# 只编 G7615 一个机型；手动触发可用 upstream_ref 临时覆盖。
-# 锁定原因：next 的 7.3.10（741 补丁自 a5050e60f9 起的 NPU 大改）在
-# G7615 V1 上启动到 SE 表初始化后挂死、60s watchdog 复位；3c655204b6
-# 是 a505 之前、经实机验证可正常进系统的 7.3.9 + 741 初版组合。
+# 本仓库不存 OpenWrt 源码。每次构建从上游 master 拉最新代码，
+# 并在编译前打上 patches/g7615-pcie-pll-ready-quirk.patch
+# （修复本机 G7615 V1 在 75ec9d63e1 之后 PCIe PHY PLL_READY 误判导致无法进系统）。
+# 手动触发可用 upstream_ref 临时覆盖。
 #   CONFIG_TARGET_zte=y
 #   CONFIG_TARGET_zte_zx279133=y
 #   CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
@@ -36,7 +35,7 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: '上游 fxfall/ZWRT 分支 / tag / commit（留空 = 锁定的 7.3.9 稳定节点 3c655204b6）'
+        description: '上游 fxfall/ZWRT 分支 / tag / commit（留空 = 跟随 master 最新）'
         required: false
         default: ''
       with_wifi:
@@ -56,6 +55,7 @@ on:
       - master
     paths:
       - '.github/workflows/build-g7615.yml'
+      - 'patches/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -64,9 +64,9 @@ concurrency:
 
 env:
   UPSTREAM_URL: https://github.com/fxfall/ZWRT.git
-  # 默认锁定的上游节点：7.3.9，a505 NPU 大改之前。要恢复跟 master / next，
-  # 改这一行即可（或手动触发时填 upstream_ref 临时覆盖）。
-  UPSTREAM_REF: 3c655204b65b22cab00daff063de5fbd6e5c1587
+  # 默认跟随上游 master 最新代码；要临时锁定某个 commit，改这一行即可
+  # （或手动触发时填 upstream_ref 临时覆盖）。
+  UPSTREAM_REF: master
   OUT_DIR: bin/targets/zte/zx279133
 
 jobs:
@@ -144,6 +144,16 @@ jobs:
           echo "upstream commit: $SHA"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           du -sh wrt
+
+      - name: Apply local G7615 quirk patch
+        working-directory: wrt
+        run: |
+          set -euo pipefail
+          PATCH="$GITHUB_WORKSPACE/patches/g7615-pcie-pll-ready-quirk.patch"
+          echo "applying $PATCH"
+          git apply --check "$PATCH"
+          git apply "$PATCH"
+          git diff --stat
 
       - name: Update and install feeds
         working-directory: wrt
@@ -346,7 +356,7 @@ jobs:
           retention-days: 14
 
       - name: Record upstream sha after successful build
-        # 只记录"上次成功构建的上游 commit"：失败不记，下次定时构建照常重试锁定的稳定节点。
+        # 只记录"上次成功构建的上游 commit"：失败不记，下次定时构建照常重试 master 最新。
         # 手动指定了 upstream_ref 时不记，避免把"临时版本"记成"默认已编版本"。
         if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.upstream_ref == '') }}
         env:
