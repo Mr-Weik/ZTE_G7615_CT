@@ -26,23 +26,23 @@
 | 选项 | 默认 | 说明 |
 | --- | --- | --- |
 | `upstream_ref` | 空（= 跟随上游 `master` 最新） | 临时覆盖上游分支 / tag / commit，用来试新版本或躲开刚推的坏提交 |
-| `with_wifi` | 关闭 | 追加 MT7916 的 `mt76` 开源驱动（`kmod-mt7915e` + 固件 + `wpad-openssl`） |
+| `with_wifi` | 关闭 | 追加 MT7916 的 `mt76` 开源驱动（`kmod-mt7915e` + 固件 + `wpad-openssl`）；当前上游 `master` 的 `zte_g7615` 已默认内置这些包，此开关主要给旧版本/变体用 |
 | `upload_release` | 开启 | 手动触发时按勾选决定是否建 Release；定时 / 推送 workflow 触发的构建一律自动建 |
 
 **编译配置（固定不变）**
 
 ```
 CONFIG_TARGET_zte=y
-CONFIG_TARGET_zte_zx279133=y
-CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
+CONFIG_TARGET_zte_zx279132=y
+CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y
 CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
 ```
 
-`make defconfig` 之后会硬校验 `kmod-zte-npu`、`kmod-zte-npu-pon`、`zte-pon-tools`、`kmod-zte-direct-ge` 都在，同时确认没有误开 `CONFIG_TARGET_MULTI_PROFILE`（那会把全部机型都编一遍）。
+`make defconfig` 之后会硬校验 `CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615` 以及 `kmod-nnp`、`zte-core`、`zte-pon-tools`、`kmod-zte-nnp-wed`、`kmod-mt7915e` 都在，同时确认没有误开 `CONFIG_TARGET_MULTI_PROFILE`（那会把全部机型都编一遍）。
 
 **产物**
 
-`bin/targets/zte/zx279133/` 下两个文件：
+`bin/targets/zte/zx279132/` 下两个文件：
 
 | 文件 | 用途 |
 | --- | --- |
@@ -78,8 +78,8 @@ git checkout -f FETCH_HEAD
 git apply /path/to/ZTE_G7615_CT/patches/g7615-pcie-pll-ready-quirk.patch
 cat > .config <<'EOF'
 CONFIG_TARGET_zte=y
-CONFIG_TARGET_zte_zx279133=y
-CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
+CONFIG_TARGET_zte_zx279132=y
+CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y
 CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
 EOF
 ./scripts/feeds update -a && ./scripts/feeds install -a

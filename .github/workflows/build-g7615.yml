@@ -10,10 +10,10 @@
 # （修复本机 G7615 V1 在 75ec9d63e1 之后 PCIe PHY PLL_READY 误判导致无法进系统）。
 # 手动触发可用 upstream_ref 临时覆盖。
 #   CONFIG_TARGET_zte=y
-#   CONFIG_TARGET_zte_zx279133=y
-#   CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
+#   CONFIG_TARGET_zte_zx279132=y
+#   CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y
 #
-# 产物：bin/targets/zte/zx279133/
+# 产物：bin/targets/zte/zx279132/
 #   <...>-squashfs-sysupgrade.bin   刷机包（tar + fwtool metadata）
 #   <...>-initramfs-kernel.itb      内存引导镜像
 #
@@ -39,7 +39,7 @@ on:
         required: false
         default: ''
       with_wifi:
-        description: '启用 MT7916 Wi-Fi（mt76 开源驱动 + 固件）'
+        description: '启用 MT7916 Wi-Fi（当前 master 的 zte_g7615 已默认内置，旧版本/变体可按需打开）'
         required: false
         default: false
         type: boolean
@@ -67,12 +67,12 @@ env:
   # 默认跟随上游 master 最新代码；要临时锁定某个 commit，改这一行即可
   # （或手动触发时填 upstream_ref 临时覆盖）。
   UPSTREAM_REF: master
-  OUT_DIR: bin/targets/zte/zx279133
+  OUT_DIR: bin/targets/zte/zx279132
 
 jobs:
   build:
     # 定时（每 8 小时）/ 手动 / 推送 workflow 一律完整编译。
-    name: Build ZTE G7615 (zte / zx279133)
+    name: Build ZTE G7615 (zte / zx279132)
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
@@ -173,18 +173,17 @@ jobs:
           # 写进 .config 会变成 "  CONFIG_X=y"，Kconfig 解析会出问题。
           {
             echo "CONFIG_TARGET_zte=y"
-            echo "CONFIG_TARGET_zte_zx279133=y"
-            echo "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y"
+            echo "CONFIG_TARGET_zte_zx279132=y"
+            echo "CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y"
           } > .config
 
           if [ "${WITH_WIFI:-false}" = "true" ]; then
-            echo "--- 追加 MT7916 Wi-Fi（上游 README 方式 A：开源 mt76）---"
+            echo "--- 追加 MT7916 Wi-Fi（mt76 开源驱动 + 固件）---"
             {
               echo "CONFIG_PACKAGE_kmod-mt7915e=y"
               echo "CONFIG_PACKAGE_kmod-mt7916-firmware=y"
               echo "CONFIG_PACKAGE_wpad-openssl=y"
-              echo "CONFIG_PACKAGE_zte-mtwifi-support=y"
             } >> .config
           fi
 
@@ -193,13 +192,12 @@ jobs:
           echo "=== 关键配置校验 ==="
           missing=0
           for sym in \
-            "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y" \
-            "CONFIG_PACKAGE_kmod-zte-npu=y" \
-            "CONFIG_PACKAGE_kmod-zte-fnoffload=y" \
+            "CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y" \
+            "CONFIG_PACKAGE_kmod-nnp=y" \
             "CONFIG_PACKAGE_zte-core=y" \
-            "CONFIG_PACKAGE_kmod-zte-npu-pon=y" \
-            "CONFIG_PACKAGE_kmod-zte-direct-ge=y" \
             "CONFIG_PACKAGE_zte-pon-tools=y" \
+            "CONFIG_PACKAGE_kmod-zte-nnp-wed=y" \
+            "CONFIG_PACKAGE_kmod-mt7915e=y" \
             "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y" ; do
             if grep -qx "$sym" .config; then
               echo "  OK   $sym"
@@ -210,7 +208,7 @@ jobs:
           done
           if [ "$missing" -ne 0 ]; then
             echo "ERROR: .config 关键项缺失，机型或依赖没选上，编出来会不对" >&2
-            grep -E '^CONFIG_(TARGET_zte|PACKAGE_(kmod-zte|zte-))' .config | head -40 >&2 || true
+            grep -E '^CONFIG_(TARGET_zte|PACKAGE_(kmod-(zte|nnp|mt7915)|zte-|wpad-))' .config | head -40 >&2 || true
             exit 1
           fi
 
@@ -220,7 +218,7 @@ jobs:
           fi
 
           echo "=== 选中的机型 ==="
-          grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE' .config
+          grep -E '^CONFIG_TARGET_zte_zx279132_DEVICE' .config
 
       - name: Download source tarballs
         working-directory: wrt
@@ -342,7 +340,7 @@ jobs:
             --notes "$(printf '%s\n' \
               "上游 fxfall/ZWRT \`${UPSTREAM_SHA}\`" \
               "" \
-              "- 机型：ZTE ZXHN G7615（zte_g7615 / zx279133）" \
+              "- 机型：ZTE ZXHN G7615（zte_g7615 / zx279132）" \
               "- 产物：squashfs-sysupgrade.bin 刷机包 + initramfs.itb 内存引导镜像" \
               "- 构建：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
 
