@@ -441,18 +441,39 @@ jobs:
             exit 1
           fi
 
-          # honk 依赖内核内建 BTF（/sys/kernel/btf/vmlinux）：确认 vmlinux 真有 .BTF 段
-          vmlinux="$(find wrt/build_dir -maxdepth 5 -path '*linux-zte_zx279132*' -name vmlinux -type f 2>/dev/null | head -1)"
-          if [ -n "$vmlinux" ]; then
-            echo "vmlinux: $vmlinux"
-            if readelf -S "$vmlinux" | grep -qE '\.BTF\b'; then
-              echo "  OK   vmlinux 含 .BTF 段"
-            else
-              echo "ERROR: vmlinux 缺少 .BTF 段，honk 无法运行（检查 CONFIG_KERNEL_DEBUG_INFO_BTF / REDUCED）" >&2
-              exit 1
+          # honk 依赖内核内建 BTF（/sys/kernel/btf/vmlinux）：确认真正的 ELF vmlinux 有 .BTF 段。
+          # 注意：build_dir/.../linux-zte_zx279132/vmlinux 是 objcopy 出来的 raw 内核（非 ELF），
+          # 直接 readelf 会报 "Not an ELF file"；ELF 在 linux-* 子目录里，需遍历候选且只认 ELF。
+          mapfile -t vmlinux_candidates < <(find wrt/build_dir \
+            -path '*linux-zte_zx279132*' -type f \
+            \( -name 'vmlinux' -o -name 'vmlinux.elf' \) 2>/dev/null)
+          if [ ${#vmlinux_candidates[@]} -eq 0 ]; then
+            echo "ERROR: 未找到任何 vmlinux，无法确认 BTF" >&2
+            exit 1
+          fi
+          btf_ok=0
+          for f in "${vmlinux_candidates[@]}"; do
+            if ! readelf -h "$f" >/dev/null 2>&1; then
+              echo "  跳过非 ELF: $f"
+              continue
             fi
-          else
-            echo "WARN: 未找到 vmlinux，跳过 .BTF 段校验"
+            echo "ELF: $f"
+            if readelf -S "$f" | grep -qE '\.BTF([[:space:]]|$)'; then
+              echo "  OK   $f 含 .BTF 段"
+              btf_ok=1
+              break
+            else
+              echo "  FAIL $f 无 .BTF 段" >&2
+            fi
+          done
+          if [ "$btf_ok" -ne 1 ]; then
+            echo "ERROR: ELF vmlinux 缺少 .BTF 段，honk 无法运行（检查 CONFIG_KERNEL_DEBUG_INFO_BTF / REDUCED / pahole）" >&2
+            kconf="$(find wrt/build_dir -path '*linux-zte_zx279132*' -name '.config' -type f 2>/dev/null | head -1)"
+            if [ -n "$kconf" ]; then
+              echo "kernel config: $kconf" >&2
+              grep -E '^#? *CONFIG_DEBUG_INFO(_BTF|_REDUCED)?\b' "$kconf" >&2 || true
+            fi
+            exit 1
           fi
 
       - name: Verify firmware sanity
