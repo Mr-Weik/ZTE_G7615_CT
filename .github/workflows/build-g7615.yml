@@ -8,10 +8,17 @@
 # 本仓库不存 OpenWrt 源码。每次构建从上游 master 拉最新代码，
 # 并在编译前打上 patches/g7615-pcie-pll-ready-quirk.patch
 # （修复本机 G7615 V1 在 75ec9d63e1 之后 PCIe PHY PLL_READY 误判导致无法进系统）。
-# 手动触发可用 upstream_ref 临时覆盖。
+# 手动触发可用 upstream_ref 临时覆盖。默认 LAN IP 由 env.LAN_IP 预留（保持 192.168.1.1）。
 #   CONFIG_TARGET_zte=y
 #   CONFIG_TARGET_zte_zx279132=y
 #   CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y
+#
+# 固定编入（见 Configure 步骤）：
+#   Wi-Fi：kmod-mt7915e / kmod-mt7916-firmware / wpad-openssl / zte-wlan-caldata / WED
+#   ZMesh：luci-app-zmesh + zmeshd / zmeshd-ir / zmesh-ctl / zmesh-backhaul / zmesh-agent
+#   honk 编译前提：内核 BTF/BPF/NETKIT 等 + veth/sched-bpf/nft-queue/tproxy 等 kmod + libstdcpp/libgcc
+#   USB/ADB 基础：adb / python3 / python3-requests / usbutils + USB 驱动
+#   （只编基础能力，不内置 honk / 短信转发等具体服务脚本）
 #
 # 产物：bin/targets/zte/zx279132/
 #   <...>-squashfs-sysupgrade.bin   刷机包（tar + fwtool metadata）
@@ -38,11 +45,6 @@ on:
         description: '上游 fxfall/ZWRT 分支 / tag / commit（留空 = 跟随 master 最新）'
         required: false
         default: ''
-      with_wifi:
-        description: '启用 MT7916 Wi-Fi（当前 master 的 zte_g7615 已默认内置，旧版本/变体可按需打开）'
-        required: false
-        default: false
-        type: boolean
       upload_release:
         description: '把固件发布到 GitHub Releases'
         required: false
@@ -68,6 +70,10 @@ env:
   # （或手动触发时填 upstream_ref 临时覆盖）。
   UPSTREAM_REF: master
   OUT_DIR: bin/targets/zte/zx279132
+  # 固件默认 LAN IP（预留修改点）：暂时保持 192.168.1.1 不动。
+  # 以后要换网段，只改这一行（如 10.0.0.1）；构建时会替换 base-files 的
+  # config_generate 默认值，出厂/恢复出厂后 network.lan.ipaddr 即为该地址。
+  LAN_IP: 192.168.1.1
 
 jobs:
   build:
@@ -164,28 +170,102 @@ jobs:
 
       - name: Configure G7615 only
         working-directory: wrt
-        env:
-          WITH_WIFI: ${{ inputs.with_wifi }}
         run: |
           set -euo pipefail
 
+          # ---- 预留：默认 LAN IP（改 workflow 顶部 env.LAN_IP；默认 192.168.1.1）----
+          # 替换 base-files 的 config_generate：出厂/恢复出厂时 network.lan.ipaddr
+          # 就是该地址（LuCI / SSH / DHCP 默认网关一并跟随）。
+          if ! echo "$LAN_IP" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+            echo "ERROR: LAN_IP 不是合法 IPv4: $LAN_IP" >&2
+            exit 1
+          fi
+          if [ "$LAN_IP" != "192.168.1.1" ]; then
+            sed -i "s/ipaddr:-\"192.168.1.1\"/ipaddr:-\"${LAN_IP}\"/" \
+              package/base-files/files/bin/config_generate
+            grep -q "ipaddr:-\"${LAN_IP}\"" package/base-files/files/bin/config_generate \
+              || { echo "ERROR: 默认 LAN IP 替换失败" >&2; exit 1; }
+          fi
+          echo "default LAN IP: $LAN_IP"
+
           # 逐行 echo 而不是 heredoc：YAML 块标量会给每行带上缩进，
           # 写进 .config 会变成 "  CONFIG_X=y"，Kconfig 解析会出问题。
+          # 内容与本地 ~/sync-zwrt-g7615.sh 一致：
+          #   机型 + Wi-Fi（MT7915e / MT7916 固件 / wpad / 校准数据 / WED）
+          #   + ZMesh 全套 + honk 编译前提（BTF/eBPF 内核项 + kmod + libstdcpp/libgcc）
+          #   + USB/ADB 基础（adb / python3 / requests / usbutils / USB 驱动）
+          # 只编基础能力，不内置 honk / 短信转发等具体服务脚本。
           {
             echo "CONFIG_TARGET_zte=y"
             echo "CONFIG_TARGET_zte_zx279132=y"
             echo "CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y"
-          } > .config
 
-          if [ "${WITH_WIFI:-false}" = "true" ]; then
-            echo "--- 追加 MT7916 Wi-Fi（mt76 开源驱动 + 固件）---"
-            {
-              echo "CONFIG_PACKAGE_kmod-mt7915e=y"
-              echo "CONFIG_PACKAGE_kmod-mt7916-firmware=y"
-              echo "CONFIG_PACKAGE_wpad-openssl=y"
-            } >> .config
-          fi
+            # ---- NPU / PON / Wi-Fi ----
+            echo "CONFIG_PACKAGE_kmod-nnp=y"
+            echo "CONFIG_PACKAGE_zte-core=y"
+            echo "CONFIG_PACKAGE_zte-pon-tools=y"
+            echo "CONFIG_PACKAGE_kmod-zte-nnp-wed=y"
+            echo "CONFIG_PACKAGE_zte-nnp-wed-diag=y"
+            echo "CONFIG_PACKAGE_kmod-mt7915e=y"
+            echo "CONFIG_PACKAGE_kmod-mt7916-firmware=y"
+            echo "CONFIG_PACKAGE_wpad-openssl=y"
+            echo "CONFIG_PACKAGE_zte-wlan-caldata=y"
+
+            # ---- ZMesh（LuCI 控制器 + 回程 + 受控代理）----
+            echo "CONFIG_PACKAGE_luci-app-zmesh=y"
+            echo "CONFIG_PACKAGE_zmeshd=y"
+            echo "CONFIG_PACKAGE_zmeshd-ir=y"
+            echo "CONFIG_PACKAGE_zmesh-ctl=y"
+            echo "CONFIG_PACKAGE_zmesh-backhaul=y"
+            echo "CONFIG_PACKAGE_zmesh-agent=y"
+
+            # ---- honk 编译前提 ----
+            echo "CONFIG_PACKAGE_kmod-veth=y"
+            echo "CONFIG_PACKAGE_kmod-sched-core=y"
+            echo "CONFIG_PACKAGE_kmod-sched-bpf=y"
+            echo "CONFIG_PACKAGE_kmod-nft-core=y"
+            echo "CONFIG_PACKAGE_kmod-nft-queue=y"
+            echo "CONFIG_PACKAGE_kmod-nfnetlink-queue=y"
+            echo "CONFIG_PACKAGE_kmod-nf-conntrack=y"
+            echo "CONFIG_PACKAGE_kmod-tun=y"
+            echo "CONFIG_PACKAGE_kmod-nft-tproxy=y"
+            echo "CONFIG_PACKAGE_kmod-nft-socket=y"
+            echo "CONFIG_PACKAGE_kmod-nft-compat=y"
+            echo "CONFIG_PACKAGE_kmod-xdp-sockets-diag=y"
+            echo "CONFIG_PACKAGE_kmod-inet-diag=y"
+            echo "CONFIG_PACKAGE_kmod-netlink-diag=y"
+            echo "CONFIG_PACKAGE_kmod-ipt-core=y"
+            echo "CONFIG_PACKAGE_kmod-ipt-nat=y"
+            echo "CONFIG_PACKAGE_kmod-ipt-extra=y"
+            echo "CONFIG_PACKAGE_kmod-ipt-tproxy=y"
+            echo "CONFIG_PACKAGE_kmod-ipt-ipset=y"
+            echo "CONFIG_PACKAGE_libstdcpp=y"
+            echo "CONFIG_PACKAGE_libgcc=y"
+
+            # ---- USB / ADB 基础 ----
+            echo "CONFIG_PACKAGE_adb=y"
+            echo "CONFIG_PACKAGE_python3=y"
+            echo "CONFIG_PACKAGE_python3-requests=y"
+            echo "CONFIG_PACKAGE_usbutils=y"
+            echo "CONFIG_PACKAGE_kmod-usb-hid=y"
+            echo "CONFIG_PACKAGE_kmod-usb-net-rndis=y"
+            echo "CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y"
+            echo "CONFIG_PACKAGE_kmod-usb-serial-option=y"
+            echo "CONFIG_PACKAGE_kmod-usb-storage-uas=y"
+
+            # ---- honk 的内核前提：BTF / BPF / NETKIT ----
+            echo "CONFIG_KERNEL_DEBUG_INFO=y"
+            echo "# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set"
+            echo "CONFIG_KERNEL_DEBUG_INFO_BTF=y"
+            echo "CONFIG_KERNEL_BPF_EVENTS=y"
+            echo "CONFIG_KERNEL_KPROBES=y"
+            echo "CONFIG_KERNEL_FTRACE=y"
+            echo "CONFIG_KERNEL_PERF_EVENTS=y"
+            echo "CONFIG_KERNEL_BPF_STREAM_PARSER=y"
+            echo "CONFIG_KERNEL_NETKIT=y"
+            echo "CONFIG_KERNEL_XDP_SOCKETS=y"
+          } > .config
 
           make defconfig
 
@@ -193,12 +273,52 @@ jobs:
           missing=0
           for sym in \
             "CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y" \
+            "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y" \
             "CONFIG_PACKAGE_kmod-nnp=y" \
             "CONFIG_PACKAGE_zte-core=y" \
             "CONFIG_PACKAGE_zte-pon-tools=y" \
             "CONFIG_PACKAGE_kmod-zte-nnp-wed=y" \
+            "CONFIG_PACKAGE_zte-nnp-wed-diag=y" \
             "CONFIG_PACKAGE_kmod-mt7915e=y" \
-            "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y" ; do
+            "CONFIG_PACKAGE_kmod-mt7916-firmware=y" \
+            "CONFIG_PACKAGE_wpad-openssl=y" \
+            "CONFIG_PACKAGE_zte-wlan-caldata=y" \
+            "CONFIG_PACKAGE_luci-app-zmesh=y" \
+            "CONFIG_PACKAGE_zmeshd=y" \
+            "CONFIG_PACKAGE_zmeshd-ir=y" \
+            "CONFIG_PACKAGE_zmesh-ctl=y" \
+            "CONFIG_PACKAGE_zmesh-backhaul=y" \
+            "CONFIG_PACKAGE_zmesh-agent=y" \
+            "CONFIG_PACKAGE_kmod-veth=y" \
+            "CONFIG_PACKAGE_kmod-sched-core=y" \
+            "CONFIG_PACKAGE_kmod-sched-bpf=y" \
+            "CONFIG_PACKAGE_kmod-nft-core=y" \
+            "CONFIG_PACKAGE_kmod-nft-queue=y" \
+            "CONFIG_PACKAGE_kmod-nfnetlink-queue=y" \
+            "CONFIG_PACKAGE_kmod-nf-conntrack=y" \
+            "CONFIG_PACKAGE_kmod-tun=y" \
+            "CONFIG_PACKAGE_kmod-nft-tproxy=y" \
+            "CONFIG_PACKAGE_kmod-nft-socket=y" \
+            "CONFIG_PACKAGE_kmod-nft-compat=y" \
+            "CONFIG_PACKAGE_kmod-xdp-sockets-diag=y" \
+            "CONFIG_PACKAGE_kmod-inet-diag=y" \
+            "CONFIG_PACKAGE_kmod-netlink-diag=y" \
+            "CONFIG_PACKAGE_kmod-ipt-core=y" \
+            "CONFIG_PACKAGE_kmod-ipt-nat=y" \
+            "CONFIG_PACKAGE_kmod-ipt-extra=y" \
+            "CONFIG_PACKAGE_kmod-ipt-tproxy=y" \
+            "CONFIG_PACKAGE_kmod-ipt-ipset=y" \
+            "CONFIG_PACKAGE_libstdcpp=y" \
+            "CONFIG_PACKAGE_libgcc=y" \
+            "CONFIG_PACKAGE_adb=y" \
+            "CONFIG_PACKAGE_python3=y" \
+            "CONFIG_PACKAGE_python3-requests=y" \
+            "CONFIG_PACKAGE_usbutils=y" \
+            "CONFIG_PACKAGE_kmod-usb-hid=y" \
+            "CONFIG_PACKAGE_kmod-usb-net-rndis=y" \
+            "CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y" \
+            "CONFIG_PACKAGE_kmod-usb-serial-option=y" \
+            "CONFIG_PACKAGE_kmod-usb-storage-uas=y" ; do
             if grep -qx "$sym" .config; then
               echo "  OK   $sym"
             else
@@ -206,9 +326,30 @@ jobs:
               missing=1
             fi
           done
+
+          # honk 的 eBPF/BTF 内核项逐行精确校验（REDUCED 必须是 "is not set"）
+          for line in \
+            "CONFIG_KERNEL_DEBUG_INFO=y" \
+            "# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set" \
+            "CONFIG_KERNEL_DEBUG_INFO_BTF=y" \
+            "CONFIG_KERNEL_BPF_EVENTS=y" \
+            "CONFIG_KERNEL_KPROBES=y" \
+            "CONFIG_KERNEL_FTRACE=y" \
+            "CONFIG_KERNEL_PERF_EVENTS=y" \
+            "CONFIG_KERNEL_BPF_STREAM_PARSER=y" \
+            "CONFIG_KERNEL_NETKIT=y" \
+            "CONFIG_KERNEL_XDP_SOCKETS=y" ; do
+            if grep -qxF "$line" .config; then
+              echo "  OK   $line"
+            else
+              echo "  FAIL $line" >&2
+              missing=1
+            fi
+          done
+
           if [ "$missing" -ne 0 ]; then
             echo "ERROR: .config 关键项缺失，机型或依赖没选上，编出来会不对" >&2
-            grep -E '^CONFIG_(TARGET_zte|PACKAGE_(kmod-(zte|nnp|mt7915)|zte-|wpad-))' .config | head -40 >&2 || true
+            grep -E '^CONFIG_(TARGET_zte|KERNEL_(DEBUG_INFO|BPF|KPROBES|FTRACE|PERF|NETKIT|XDP)|PACKAGE_(kmod-(zte|nnp|mt7915|usb|veth|sched|nft|nf|tun|ipt)|zte-|wpad-|zmesh|luci-app-zmesh|adb|python3|usbutils|libstdcpp|libgcc))' .config | head -80 >&2 || true
             exit 1
           fi
 
@@ -261,6 +402,55 @@ jobs:
           echo "=== 产物 ==="
           ls -lh out
           echo "stamp=$(date -u +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify package set (Wi-Fi / ZMesh / honk deps / USB) & kernel BTF
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          manifests=(wrt/$OUT_DIR/*.manifest)
+          if [ ${#manifests[@]} -eq 0 ]; then
+            echo "ERROR: $OUT_DIR 下没有 .manifest，无法核对包集合" >&2
+            exit 1
+          fi
+          MANIFEST="${manifests[0]}"
+          echo "manifest: $MANIFEST"
+          missing=0
+          for pkg in \
+            kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata \
+            luci-app-zmesh zmeshd zmeshd-ir zmesh-ctl zmesh-backhaul zmesh-agent \
+            kmod-veth kmod-sched-core kmod-sched-bpf kmod-nft-core kmod-nft-queue \
+            kmod-nfnetlink-queue kmod-nf-conntrack kmod-tun kmod-nft-tproxy kmod-nft-socket \
+            kmod-nft-compat kmod-xdp-sockets-diag kmod-inet-diag kmod-netlink-diag \
+            kmod-ipt-core kmod-ipt-nat kmod-ipt-extra kmod-ipt-tproxy kmod-ipt-ipset \
+            libstdcpp libgcc \
+            adb python3 python3-requests usbutils \
+            kmod-usb-hid kmod-usb-net-rndis kmod-usb-net-cdc-ether \
+            kmod-usb-serial-option kmod-usb-storage-uas ; do
+            if grep -qE "^${pkg} " "$MANIFEST"; then
+              echo "  OK   $pkg"
+            else
+              echo "  FAIL $pkg" >&2
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "ERROR: manifest 缺少关键包（Wi-Fi / ZMesh / honk 依赖 / USB），固件功能不完整" >&2
+            exit 1
+          fi
+
+          # honk 依赖内核内建 BTF（/sys/kernel/btf/vmlinux）：确认 vmlinux 真有 .BTF 段
+          vmlinux="$(find wrt/build_dir -maxdepth 5 -path '*linux-zte_zx279132*' -name vmlinux -type f 2>/dev/null | head -1)"
+          if [ -n "$vmlinux" ]; then
+            echo "vmlinux: $vmlinux"
+            if readelf -S "$vmlinux" | grep -qE '\.BTF\b'; then
+              echo "  OK   vmlinux 含 .BTF 段"
+            else
+              echo "ERROR: vmlinux 缺少 .BTF 段，honk 无法运行（检查 CONFIG_KERNEL_DEBUG_INFO_BTF / REDUCED）" >&2
+              exit 1
+            fi
+          else
+            echo "WARN: 未找到 vmlinux，跳过 .BTF 段校验"
+          fi
 
       - name: Verify firmware sanity
         run: |
@@ -341,6 +531,8 @@ jobs:
               "上游 fxfall/ZWRT \`${UPSTREAM_SHA}\`" \
               "" \
               "- 机型：ZTE ZXHN G7615（zte_g7615 / zx279132）" \
+              "- 内置：Wi-Fi（MT7915e/MT7916+固件+wpad+caldata）、ZMesh 全套、honk 编译前提（BTF/eBPF+kmod+libstdcpp）、USB/ADB 基础（adb/python3/requests）" \
+              "- 默认 LAN IP：${LAN_IP}（workflow env.LAN_IP 预留可改）" \
               "- 产物：squashfs-sysupgrade.bin 刷机包 + initramfs.itb 内存引导镜像" \
               "- 构建：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
 
