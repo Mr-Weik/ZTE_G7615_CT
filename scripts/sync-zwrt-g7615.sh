@@ -93,7 +93,7 @@ echo "==> [4/5] 校验并打入补丁"
 if git apply --check "$CACHE_PATCH"; then
     git apply "$CACHE_PATCH"
     echo "    >>> 补丁已打入。"
-    if ! grep -q '^@@ -0,0 +1,1698 @@' "$TARGET"; then
+    if ! grep -q '^@@ -0,0 +1,1699 @@' "$TARGET"; then
         echo "    ERROR: 打补丁后 hunk 行数校验失败" >&2
         exit 1
     fi
