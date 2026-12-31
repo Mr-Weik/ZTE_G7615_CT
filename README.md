@@ -14,7 +14,7 @@
 - **ZMesh**：`luci-app-zmesh` + `zmeshd`、`zmeshd-ir`、`zmesh-ctl`、`zmesh-backhaul`、`zmesh-agent`（LuCI 入口：**网络 → ZMesh**）
 - **honk 编译前提**：
   - 内核：`DEBUG_INFO_BTF`、`BPF_EVENTS`、`KPROBES`、`FTRACE`、`PERF_EVENTS`、`BPF_STREAM_PARSER`、`NETKIT`、`XDP_SOCKETS`（并显式关闭 `DEBUG_INFO_REDUCED`，否则 BTF 会被丢掉）
-  - 软件包：`kmod-veth` `kmod-sched-core` `kmod-sched-bpf` `kmod-nft-core` `kmod-nft-queue` `kmod-nfnetlink-queue` `kmod-nf-conntrack` `kmod-tun` `kmod-nft-tproxy` `kmod-nft-socket` `kmod-nft-compat` `kmod-xdp-sockets-diag` `kmod-inet-diag` `kmod-netlink-diag` `kmod-ipt-core` `kmod-ipt-nat` `kmod-ipt-extra` `kmod-ipt-tproxy` `kmod-ipt-ipset` `libstdcpp` `libgcc`
+  - 软件包：`kmod-veth` `kmod-sched-core` `kmod-sched-bpf` `kmod-nft-core` `kmod-nft-queue` `kmod-nfnetlink-queue` `kmod-nf-conntrack` `kmod-tun` `kmod-nft-tproxy` `kmod-nft-socket` `kmod-nft-compat` `kmod-xdp-sockets-diag` `kmod-inet-diag` `kmod-netlink-diag` `kmod-ipt-core` `kmod-ipt-nat` `kmod-ipt-extra` `kmod-ipt-tproxy` `kmod-ipt-ipset` `libstdcpp6` `libgcc1`（Kconfig 符号为 `CONFIG_PACKAGE_libstdcpp=y` / `CONFIG_PACKAGE_libgcc=y`，实际安装包名带 ABI 后缀）
 - **USB / ADB 基础**：`adb` `python3` `python3-requests` `usbutils` + `kmod-usb-hid` `kmod-usb-net-rndis` `kmod-usb-net-cdc-ether` `kmod-usb-serial-option` `kmod-usb-storage-uas`
 
 > 只编**基础能力**，**不内置具体服务脚本**：honk（daeuniverse 源/安装脚本）和 USB 短信转发（`sms_.py` 等）需要刷机后自行安装，或另行通过 `files/` overlay 内置。
@@ -103,6 +103,7 @@ CONFIG_PACKAGE_kmod-ipt-tproxy=y
 CONFIG_PACKAGE_kmod-ipt-ipset=y
 CONFIG_PACKAGE_libstdcpp=y
 CONFIG_PACKAGE_libgcc=y
+# ↑ Kconfig 选中后，固件/ manifest 中的实际安装包名为 libstdcpp6 / libgcc1
 
 # USB / ADB 基础
 CONFIG_PACKAGE_adb=y

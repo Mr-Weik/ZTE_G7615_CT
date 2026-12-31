@@ -16,7 +16,7 @@
 # 固定编入（见 Configure 步骤）：
 #   Wi-Fi：kmod-mt7915e / kmod-mt7916-firmware / wpad-openssl / zte-wlan-caldata / WED
 #   ZMesh：luci-app-zmesh + zmeshd / zmeshd-ir / zmesh-ctl / zmesh-backhaul / zmesh-agent
-#   honk 编译前提：内核 BTF/BPF/NETKIT 等 + veth/sched-bpf/nft-queue/tproxy 等 kmod + libstdcpp/libgcc
+#   honk 编译前提：内核 BTF/BPF/NETKIT 等 + veth/sched-bpf/nft-queue/tproxy 等 kmod + libstdcpp6/libgcc1
 #   USB/ADB 基础：adb / python3 / python3-requests / usbutils + USB 驱动
 #   （只编基础能力，不内置 honk / 短信转发等具体服务脚本）
 #
@@ -192,7 +192,7 @@ jobs:
           # 写进 .config 会变成 "  CONFIG_X=y"，Kconfig 解析会出问题。
           # 内容与本地 ~/sync-zwrt-g7615.sh 一致：
           #   机型 + Wi-Fi（MT7915e / MT7916 固件 / wpad / 校准数据 / WED）
-          #   + ZMesh 全套 + honk 编译前提（BTF/eBPF 内核项 + kmod + libstdcpp/libgcc）
+          #   + ZMesh 全套 + honk 编译前提（BTF/eBPF 内核项 + kmod + libstdcpp6/libgcc1）
           #   + USB/ADB 基础（adb / python3 / requests / usbutils / USB 驱动）
           # 只编基础能力，不内置 honk / 短信转发等具体服务脚本。
           {
@@ -415,6 +415,9 @@ jobs:
           MANIFEST="${manifests[0]}"
           echo "manifest: $MANIFEST"
           missing=0
+          # 注意：Kconfig 符号是 PACKAGE_libstdcpp / PACKAGE_libgcc，
+          # 但 apk/opkg 按 ABI_VERSION 生成的实际安装包名是 libstdcpp6 / libgcc1，
+          # 所以这里核对 manifest 时要用带 ABI 后缀的名字（两者 provides 旧名）。
           for pkg in \
             kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata \
             luci-app-zmesh zmeshd zmeshd-ir zmesh-ctl zmesh-backhaul zmesh-agent \
@@ -422,7 +425,7 @@ jobs:
             kmod-nfnetlink-queue kmod-nf-conntrack kmod-tun kmod-nft-tproxy kmod-nft-socket \
             kmod-nft-compat kmod-xdp-sockets-diag kmod-inet-diag kmod-netlink-diag \
             kmod-ipt-core kmod-ipt-nat kmod-ipt-extra kmod-ipt-tproxy kmod-ipt-ipset \
-            libstdcpp libgcc \
+            libstdcpp6 libgcc1 \
             adb python3 python3-requests usbutils \
             kmod-usb-hid kmod-usb-net-rndis kmod-usb-net-cdc-ether \
             kmod-usb-serial-option kmod-usb-storage-uas ; do
@@ -531,7 +534,7 @@ jobs:
               "上游 fxfall/ZWRT \`${UPSTREAM_SHA}\`" \
               "" \
               "- 机型：ZTE ZXHN G7615（zte_g7615 / zx279132）" \
-              "- 内置：Wi-Fi（MT7915e/MT7916+固件+wpad+caldata）、ZMesh 全套、honk 编译前提（BTF/eBPF+kmod+libstdcpp）、USB/ADB 基础（adb/python3/requests）" \
+              "- 内置：Wi-Fi（MT7915e/MT7916+固件+wpad+caldata）、ZMesh 全套、honk 编译前提（BTF/eBPF+kmod+libstdcpp6/libgcc1）、USB/ADB 基础（adb/python3/requests）" \
               "- 默认 LAN IP：${LAN_IP}（workflow env.LAN_IP 预留可改）" \
               "- 产物：squashfs-sysupgrade.bin 刷机包 + initramfs.itb 内存引导镜像" \
               "- 构建：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
